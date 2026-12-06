@@ -1,0 +1,7 @@
+{
+  "app": "ClassDesk",
+  "version": "4.1.0",
+  "schemaVersion": 4,
+  "updatedAt": "2026-12-06",
+  "notes": "Network-first Service Worker, live UpdateManager, and non-destructive schema migration for old & new users."
+}

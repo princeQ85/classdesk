@@ -18,6 +18,13 @@ ClassDesk is a zero-dependency, offline-capable student productivity web applica
 2. Drag and drop the `classdesk` folder (`index.html`, `manifest.webmanifest`, `sw.js`).
 3. Netlify publishes an instant `https://....netlify.app` URL (HTTPS enables full PWA + Web Crypto AES-256-GCM encryption + File System Sync API).
 
+## How Updates Roll Out to Both Old & New Users
+
+- `sw.js` uses **Network-First** caching for `index.html`, `version.json`, and `manifest.webmanifest`, so online users get new deployments right away while offline users load from cache.
+- Whenever you deploy a code update, bump `APP_VERSION` in `index.html`, `"version"` in `version.json`, and `CACHE_NAME` in `sw.js`:
+  - **Old users** get a live **"Update Now"** notification (and automatic non-destructive `Store.migrateAndSanitize()` migration that keeps 100% of their existing tasks, practicals, marks, and notes intact).
+  - **New users** immediately get the latest version on first visit.
+
 ---
 
 ## Key Features (v4.0)
