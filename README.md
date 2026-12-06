@@ -28,6 +28,7 @@ ClassDesk is a zero-dependency, offline-capable student productivity web applica
 - **Startup Pending Reminder Window:** On opening or refreshing the app while tasks remain pending, displays a reminder popup listing all unfinished tasks with a large Close button at the bottom of the list.
 - **Reminders & Messaging:** Browser notifications while open/PWA, plus 1-click **WhatsApp**, **SMS**, and **Calendar Alarm (`.ics` with `VALARM`)** actions for closed-app reminders.
 - **Adaptive OS/Device Design:** Distinct styling and layout tailored for **macOS** (frosted glass sidebar & pill controls), **Windows** (Fluent sharp cards), **Tablet** (compact icon rail), and **Mobile** (floating bottom dock).
+- **PDF Timetable Importer:** Upload a school/college timetable PDF inside **Planner/Timetable → 📄 Import Timetable PDF** to automatically extract days, times, subjects, and rooms into an editable preview and sync with Tomorrow's Bag.
 - **Full Student Suite:** 18-field Tasks, Kanban, Calendar, Weekly Timetable & Tomorrow's Bag, Practical Tracker, Exams & Syllabus (7-day Panic Mode + Spaced Revision), Marks & Attendance (75% rule), Doubt List, Notice Board, Sticky Notes & 3D Flashcards, Focus Timer (Pomodoro + Web Audio ambient sounds), Insights, Gamification, and English/Hindi toggle.
 
 ---

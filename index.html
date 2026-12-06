@@ -625,6 +625,12 @@
     .alert-warn { background: var(--orange-soft); border-color: var(--orange); }
     .alert-danger { background: var(--red-soft); border-color: var(--red); }
 
+    .pdf-tt-row {
+      border: 1px solid var(--border); border-radius: 8px; padding: 8px;
+      display: grid; grid-template-columns: auto 84px 108px 1fr 90px;
+      gap: 6px; align-items: center;
+    }
+
     #printSheet { display: none; }
     @media print {
       body { background: #fff !important; color: #000 !important; }
@@ -651,6 +657,8 @@
       .controls-row { grid-template-columns: 1fr; }
       .cal-day { min-height: 54px; padding: 4px; }
       .btn-label-hide-sm, .device-pill { display: none; }
+      .pdf-tt-row { grid-template-columns: auto 1fr 1fr; }
+      .pdf-tt-row > :nth-child(4), .pdf-tt-row > :nth-child(5) { grid-column: 1 / -1; }
     }
   </style>
 </head>
@@ -1926,7 +1934,7 @@
               <form id="bagAddForm" style="display:flex;gap:6px;margin-top:8px;"><input class="input" id="bagCustomInp" placeholder="Add custom item..."/><button type="submit" class="btn btn-secondary btn-sm">Add</button></form>
             </section>
           </div>
-          <section class="card"><div class="card-header"><h3 class="card-title">🗓️ Weekly Timetable</h3><button type="button" class="btn btn-primary btn-sm" id="btnAddSlot">+ Add Class</button></div>
+          <section class="card"><div class="card-header"><h3 class="card-title">🗓️ Weekly Timetable</h3><div style="display:flex;gap:8px;flex-wrap:wrap;"><button type="button" class="btn btn-secondary btn-sm" id="btnImportTimetablePdf">📄 Import Timetable PDF</button><button type="button" class="btn btn-primary btn-sm" id="btnAddSlot">+ Add Class</button></div></div>
             <div style="overflow-x:auto;"><table class="tt-table"><thead><tr>${DAYS.map(d=>`<th>${d}</th>`).join("")}</tr></thead><tbody><tr>
               ${DAYS.map(d => { const slots = (tt[d] || []).slice().sort((a,b)=>a.time.localeCompare(b.time)); return `<td>${slots.length ? slots.map(sl => { const s = Subjects.get(sl.subjectId); return `<div style="padding:6px;margin-bottom:6px;border-radius:6px;background:${Utils.esc(s.color)}18;border-left:3px solid ${Utils.esc(s.color)};"><div style="display:flex;justify-content:space-between;"><strong>${Utils.esc(sl.time)}</strong><button type="button" class="icon-btn-sm is-danger" data-tt-del="${d}:${Utils.esc(sl.id)}" style="width:22px;height:22px;">✕</button></div><div>${Utils.esc(s.name)}</div>${sl.room?`<small style="color:var(--text-muted);">${Utils.esc(sl.room)}</small>`:""}</div>`; }).join("") : `<span style="color:var(--text-muted);font-size:0.8rem;">Free / Self-study</span>`}</td>`; }).join("")}
             </tr></tbody></table></div>
@@ -1937,6 +1945,7 @@
         container.querySelectorAll("[data-bag-item]").forEach(cb => cb.onchange = () => { Store.state.bagChecked[cb.dataset.bagItem] = cb.checked; Store.save(); UI.render(); });
         document.getElementById("bagAddForm").onsubmit = (e) => { e.preventDefault(); const v = document.getElementById("bagCustomInp").value.trim(); if (v && !Store.state.bagCustomItems.includes(v)) { Store.state.bagCustomItems.push(v); Store.save(); UI.render(); } };
         document.getElementById("btnAddSlot").onclick = () => this.openAddSlotModal();
+        document.getElementById("btnImportTimetablePdf").onclick = () => PDFTimetable.openImportModal();
         container.querySelectorAll("[data-tt-del]").forEach(b => b.onclick = () => { const [d, id] = b.dataset.ttDel.split(":"); Store.state.timetable[d] = (Store.state.timetable[d] || []).filter(x => x.id !== id); Store.save(); UI.render(); });
         document.getElementById("btnSundayReset").onclick = () => this.openSundayReset();
       },
@@ -1953,6 +1962,412 @@
         UI.openModal("🌅 Sunday Reset Guided Ritual", `<ol style="padding-left:20px;line-height:1.8;"><li><strong>Done so far:</strong> ${Store.state.tasks.filter(t=>t.status==="Done").length} tasks completed.</li><li><strong>Overdue (${overdue}):</strong> ${overdue?`<button type="button" class="btn btn-danger btn-sm" id="srRescue">Rescue Overdue</button>`:"Zero overdue!"}</li><li><strong>This Week:</strong> ${nextWeek} pending tasks.</li><li><strong>Weekly Target:</strong> ${Store.state.goals.weeklyTarget} tasks.</li></ol>`, `<button type="button" class="btn btn-primary" id="srComplete">Complete Sunday Reset (+15 pts)</button>`);
         const r = document.getElementById("srRescue"); if (r) r.onclick = () => { UI.closeModal(); Smart.openOverdueRescue(); };
         document.getElementById("srComplete").onclick = () => { Store.state.gamification.points += 15; Gamification.recordActivity(); Store.state.sundayReset.lastCompletedWeek = Utils.todayStr(); Store.save(); UI.closeModal(); UI.render(); Utils.toast("Sunday Reset complete!", "success"); };
+      }
+    };
+
+    /* ========================================================================
+       5B. PDF TIMETABLE EXTRACTOR & PARSER (Offline-First + PDF.js Fallback)
+       ======================================================================== */
+    const EXTRA_SUBJECT_CATALOG = [
+      { name: "Chemistry", color: "#9333ea", icon: "🧪", words: ["chemistry", "chem", "rasayan"] },
+      { name: "Biology", color: "#16a34a", icon: "🧬", words: ["biology", "bio", "jeev vigyan"] },
+      { name: "Science", color: "#0284c7", icon: "🔬", words: ["science", "vigyan"] },
+      { name: "Social Studies", color: "#ea580c", icon: "🌍", words: ["social studies", "sst", "social science"] },
+      { name: "History", color: "#b45309", icon: "🏛️", words: ["history", "itihas"] },
+      { name: "Geography", color: "#0d9488", icon: "🗺️", words: ["geography", "bhugol"] },
+      { name: "Economics", color: "#2563eb", icon: "📉", words: ["economics", "econ", "arthshastra"] },
+      { name: "Accountancy", color: "#4f46e5", icon: "🧾", words: ["accountancy", "accounts"] },
+      { name: "Business Studies", color: "#0891b2", icon: "💼", words: ["business studies", "bst", "commerce"] },
+      { name: "Sanskrit", color: "#be123c", icon: "📜", words: ["sanskrit"] }
+    ];
+
+    const PDFTimetable = {
+      async inflateBytes(bytes) {
+        if (typeof DecompressionStream === "undefined") return null;
+        for (const fmt of ["deflate", "deflate-raw"]) {
+          try {
+            const ds = new DecompressionStream(fmt);
+            const writer = ds.writable.getWriter();
+            writer.write(bytes);
+            writer.close();
+            const out = await new Response(ds.readable).arrayBuffer();
+            return new Uint8Array(out);
+          } catch {}
+        }
+        return null;
+      },
+
+      decodePdfLiteral(raw) {
+        let out = "";
+        for (let i = 0; i < raw.length; i++) {
+          const ch = raw[i];
+          if (ch === "\\") {
+            const nxt = raw[++i];
+            if (nxt === "n") out += "\n";
+            else if (nxt === "r") out += "\r";
+            else if (nxt === "t") out += "\t";
+            else if (nxt === "(" || nxt === ")" || nxt === "\\") out += nxt;
+            else if (/[0-7]/.test(nxt)) {
+              let oct = nxt;
+              if (/[0-7]/.test(raw[i + 1])) oct += raw[++i];
+              if (/[0-7]/.test(raw[i + 1])) oct += raw[++i];
+              out += String.fromCharCode(parseInt(oct, 8));
+            } else if (nxt) out += nxt;
+          } else {
+            out += ch;
+          }
+        }
+        // Handle UTF-16BE BOM if present
+        if (out.charCodeAt(0) === 0xfe && out.charCodeAt(1) === 0xff) {
+          let u16 = "";
+          for (let i = 2; i + 1 < out.length; i += 2) u16 += String.fromCharCode((out.charCodeAt(i) << 8) | out.charCodeAt(i + 1));
+          return u16;
+        }
+        return out;
+      },
+
+      extractOperatorsText(contentStr) {
+        let out = "";
+        const chunks = contentStr.match(/BT[\s\S]*?ET/g) || [contentStr];
+        chunks.forEach(block => {
+          // Replace vertical move operators with newlines to keep row structure
+          const tokens = block.match(/\((?:\\.|[^\\()])*\)|\[[\s\S]*?\]\s*TJ|<[0-9a-fA-F\s]+>\s*Tj|\bT\*|\bTd\b|\bTD\b|\bTm\b/g) || [];
+          tokens.forEach(tok => {
+            if (tok === "T*" || tok === "Td" || tok === "TD" || tok === "Tm") {
+              out += "\n";
+            } else if (tok.endsWith("TJ")) {
+              const inner = tok.slice(1, tok.lastIndexOf("]"));
+              const parts = inner.match(/\((?:\\.|[^\\()])*\)|-?\d+(?:\.\d+)?/g) || [];
+              parts.forEach(p => {
+                if (p.startsWith("(")) out += this.decodePdfLiteral(p.slice(1, -1));
+                else if (Number(p) < -120) out += " ";
+              });
+              out += " ";
+            } else if (tok.startsWith("(")) {
+              out += this.decodePdfLiteral(tok.slice(1, -1)) + " ";
+            }
+          });
+          out += "\n";
+        });
+        return out;
+      },
+
+      async tryPdfJsCdn(arrayBuffer) {
+        if (!navigator.onLine) return "";
+        try {
+          if (!window.pdfjsLib) {
+            await new Promise((resolve, reject) => {
+              const s = document.createElement("script");
+              s.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+              s.onload = resolve; s.onerror = reject;
+              setTimeout(reject, 6000);
+              document.head.appendChild(s);
+            });
+          }
+          if (!window.pdfjsLib) return "";
+          window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+          const pdf = await window.pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+          let fullText = "";
+          for (let p = 1; p <= pdf.numPages; p++) {
+            const page = await pdf.getPage(p);
+            const tc = await page.getTextContent();
+            let lastY = null;
+            tc.items.forEach(it => {
+              const y = it.transform ? Math.round(it.transform[5]) : null;
+              if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) fullText += "\n";
+              fullText += it.str + " ";
+              lastY = y;
+            });
+            fullText += "\n";
+          }
+          return fullText.trim();
+        } catch {
+          return "";
+        }
+      },
+
+      async extractTextFromPDF(arrayBuffer) {
+        const bytes = new Uint8Array(arrayBuffer);
+        const latin = new TextDecoder("latin1").decode(bytes);
+        let collected = "";
+
+        // 1. Scan stream ... endstream blocks in pure JS
+        const streamRe = /stream\r?\n([\s\S]*?)\r?\n?endstream/g;
+        let m;
+        while ((m = streamRe.exec(latin)) !== null) {
+          const startIdx = m.index + m[0].indexOf(m[1]);
+          const endIdx = startIdx + m[1].length;
+          const slice = bytes.slice(startIdx, endIdx);
+          let textStr = "";
+          const inflated = await this.inflateBytes(slice);
+          if (inflated) textStr = new TextDecoder("latin1").decode(inflated);
+          else textStr = m[1];
+          if (/Tj|TJ|\bBT\b/.test(textStr)) {
+            collected += this.extractOperatorsText(textStr) + "\n";
+          }
+        }
+
+        // Fallback scan for uncompressed PDF text blocks
+        if (collected.replace(/[^a-zA-Z0-9]/g, "").length < 20) {
+          collected += this.extractOperatorsText(latin);
+        }
+
+        let clean = collected.replace(/[^\x20-\x7E\n\r\t\u0900-\u097F]/g, " ").replace(/[ \t]{2,}/g, " ").trim();
+
+        // 2. If PDF uses complex ToUnicode / CMap font encoding and user is online, refine with PDF.js
+        const hasUsefulTimeOrDay = /(\b\d{1,2}[:.]\d{2}\b|\b(mon|tue|wed|thu|fri|sat)\b)/i.test(clean);
+        if ((!hasUsefulTimeOrDay || clean.length < 30) && navigator.onLine) {
+          const pdfjsText = await this.tryPdfJsCdn(arrayBuffer.slice(0));
+          if (pdfjsText && pdfjsText.length > 20) clean = pdfjsText;
+        }
+        return clean;
+      },
+
+      normalizeTime(rawTime, ampm = "") {
+        const m = /(\d{1,2})[:.](\d{2})/.exec(rawTime);
+        if (!m) return "09:00";
+        let h = Number(m[1]), min = Number(m[2]);
+        const ap = (ampm || "").toUpperCase();
+        if (ap === "PM" && h < 12) h += 12;
+        if (ap === "AM" && h === 12) h = 0;
+        if (!ap && h >= 1 && h <= 6) h += 12; // School afternoon shorthand e.g. 1:30 -> 13:30
+        if (h > 23 || min > 59) return "09:00";
+        return `${Utils.pad(h)}:${Utils.pad(min)}`;
+      },
+
+      detectDay(text) {
+        const rules = [
+          { day: "Mon", re: /\b(monday|mon|somwar|somvar)\b/i },
+          { day: "Tue", re: /\b(tuesday|tue|tues|mangalwar)\b/i },
+          { day: "Wed", re: /\b(wednesday|wed|budhwar)\b/i },
+          { day: "Thu", re: /\b(thursday|thu|thur|thurs|guruwar)\b/i },
+          { day: "Fri", re: /\b(friday|fri|shukrawar)\b/i },
+          { day: "Sat", re: /\b(saturday|sat|shaniwar)\b/i }
+        ];
+        for (const r of rules) if (r.re.test(text)) return r.day;
+        return null;
+      },
+
+      resolveSubject(text) {
+        const lower = text.toLowerCase();
+        for (const s of Store.state.subjects) {
+          if (lower.includes(s.name.toLowerCase())) return { subjectId: s.id, newSubject: null };
+        }
+        for (const rule of SUBJECT_KEYWORDS) {
+          if (rule.words.some(w => new RegExp(`\\b${w.replace(/\s+/g,"\\s+")}\\b`, "i").test(lower))) {
+            return { subjectId: rule.id, newSubject: null };
+          }
+        }
+        for (const extra of EXTRA_SUBJECT_CATALOG) {
+          if (extra.words.some(w => new RegExp(`\\b${w.replace(/\s+/g,"\\s+")}\\b`, "i").test(lower))) {
+            const existing = Store.state.subjects.find(s => s.name.toLowerCase() === extra.name.toLowerCase());
+            if (existing) return { subjectId: existing.id, newSubject: null };
+            return { subjectId: `NEW:${extra.name}`, newSubject: extra };
+          }
+        }
+        return { subjectId: "sub_other", newSubject: null };
+      },
+
+      detectRoom(text) {
+        const m = /\b(?:room|rm|lab|hall|r)[-\s#:]*([a-z0-9-]{1,8})\b/i.exec(text);
+        return m ? m[0].trim() : "";
+      },
+
+      parseTimetableText(rawText) {
+        const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        const results = [];
+        let currentDay = "Mon";
+        let gridHeaderDays = null;
+
+        lines.forEach(line => {
+          // Check if this line is a column header like: "Time  Mon  Tue  Wed  Thu  Fri  Sat"
+          const foundDays = [];
+          ["Mon","Tue","Wed","Thu","Fri","Sat"].forEach(d => {
+            const re = new RegExp(`\\b${d}(?:day|sday|nesday|rsday|urday)?\\b`, "i");
+            const match = re.exec(line);
+            if (match) foundDays.push({ day: d, idx: match.index });
+          });
+          if (foundDays.length >= 3) {
+            gridHeaderDays = foundDays.sort((a, b) => a.idx - b.idx).map(x => x.day);
+            return;
+          }
+
+          const lineDay = this.detectDay(line);
+          if (lineDay) currentDay = lineDay;
+
+          // Find all time expressions on the line
+          const timeMatches = [...line.matchAll(/\b(\d{1,2}[:.]\d{2})\s*(AM|PM)?(?:\s*[-–to]+\s*\d{1,2}[:.]\d{2}\s*(?:AM|PM)?)?/gi)];
+          if (!timeMatches.length) return;
+
+          // Case A: Matrix row with 1 time at start + multiple subjects matching gridHeaderDays
+          if (timeMatches.length === 1 && gridHeaderDays && foundDays.length === 0) {
+            const timeVal = this.normalizeTime(timeMatches[0][1], timeMatches[0][2]);
+            const rest = line.slice(timeMatches[0].index + timeMatches[0][0].length).trim();
+            const cols = rest.split(/\s{2,}|\t|\|/).map(c => c.trim()).filter(Boolean);
+            if (cols.length >= 2) {
+              cols.forEach((cell, idx) => {
+                if (idx >= gridHeaderDays.length) return;
+                if (/^(break|lunch|recess|free|-|na)$/i.test(cell)) return;
+                const subRes = this.resolveSubject(cell);
+                results.push({
+                  keep: true,
+                  day: gridHeaderDays[idx],
+                  time: timeVal,
+                  subjectId: subRes.subjectId,
+                  newSubject: subRes.newSubject,
+                  room: this.detectRoom(cell),
+                  rawLabel: cell.slice(0, 40)
+                });
+              });
+              return;
+            }
+          }
+
+          // Case B: One or more time-subject pairs on a single line (e.g., "Monday 09:00 Physics 10:00 Maths")
+          timeMatches.forEach((tm, idx) => {
+            const segStart = tm.index + tm[0].length;
+            const segEnd = idx + 1 < timeMatches.length ? timeMatches[idx + 1].index : line.length;
+            const segment = line.slice(segStart, segEnd).trim();
+            if (!segment || /^(break|lunch|recess)$/i.test(segment)) return;
+            const subRes = this.resolveSubject(segment);
+            results.push({
+              keep: true,
+              day: lineDay || currentDay,
+              time: this.normalizeTime(tm[1], tm[2]),
+              subjectId: subRes.subjectId,
+              newSubject: subRes.newSubject,
+              room: this.detectRoom(segment),
+              rawLabel: segment.slice(0, 40)
+            });
+          });
+        });
+
+        return results;
+      },
+
+      openImportModal() {
+        const wrap = document.createElement("div");
+        wrap.innerHTML = `
+          <p style="font-size:0.86rem;color:var(--text-secondary);margin-bottom:10px;">
+            Upload your school/college timetable <strong>PDF</strong>. ClassDesk extracts the schedule in-browser and shows an editable preview before adding classes to your timetable.
+          </p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+            <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+              📄 Choose Timetable PDF
+              <input type="file" id="pdfTtFile" accept=".pdf,application/pdf" hidden />
+            </label>
+            <button type="button" class="btn btn-ghost btn-sm" id="pdfTtDemoBtn">Try Sample Timetable Text</button>
+          </div>
+          <div id="pdfTtStatus" style="font-size:0.84rem;color:var(--text-muted);margin-bottom:8px;"></div>
+          <details style="margin-bottom:12px;">
+            <summary style="cursor:pointer;font-size:0.84rem;font-weight:600;color:var(--text-secondary);">View / Edit Extracted Text (or paste manually for scanned PDFs)</summary>
+            <textarea class="textarea" id="pdfTtRawText" rows="5" style="margin-top:8px;" placeholder="Monday 09:00 Physics Lab 1, 10:00 Maths Room 202..."></textarea>
+            <button type="button" class="btn btn-secondary btn-sm" id="pdfTtReparseBtn" style="margin-top:6px;">Re-parse Text</button>
+          </details>
+          <div id="pdfTtPreview"></div>
+        `;
+        const footer = `
+          <select class="select" id="pdfTtMode" style="width:170px;min-height:36px;" aria-label="Import mode">
+            <option value="merge">Merge with Existing</option>
+            <option value="replace">Replace Timetable</option>
+          </select>
+          <button type="button" class="btn btn-secondary" id="pdfTtCancel">Cancel</button>
+          <button type="button" class="btn btn-primary" id="pdfTtApply" disabled>Add to Timetable</button>
+        `;
+        UI.openModal("📄 Import Timetable from PDF", wrap, footer);
+
+        let parsedRows = [];
+        const renderPreview = () => {
+          const prev = document.getElementById("pdfTtPreview");
+          const applyBtn = document.getElementById("pdfTtApply");
+          if (!parsedRows.length) {
+            prev.innerHTML = `<p style="font-size:0.84rem;color:var(--text-muted);">No class slots detected yet. Upload a text-based PDF or paste timetable lines above and click "Re-parse Text".</p>`;
+            applyBtn.disabled = true;
+            return;
+          }
+          applyBtn.disabled = false;
+          prev.innerHTML = `
+            <strong style="font-size:0.88rem;">Detected Classes (${parsedRows.length}):</strong>
+            <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+              ${parsedRows.map((r, i) => {
+                const subOptions = Subjects.all().map(s => `<option value="${Utils.esc(s.id)}" ${r.subjectId===s.id?"selected":""}>${Utils.esc(s.name)}</option>`).join("") +
+                  (r.newSubject ? `<option value="${Utils.esc(r.subjectId)}" selected>+ Create "${Utils.esc(r.newSubject.name)}"</option>` : "");
+                return `
+                  <div class="pdf-tt-row">
+                    <input type="checkbox" data-pt-k="${i}" ${r.keep?"checked":""} aria-label="Include class" />
+                    <select class="select" data-pt-d="${i}">${DAYS.map(d=>`<option value="${d}" ${r.day===d?"selected":""}>${d}</option>`).join("")}</select>
+                    <input class="input" type="time" data-pt-t="${i}" value="${Utils.esc(r.time)}" />
+                    <select class="select" data-pt-s="${i}">${subOptions}</select>
+                    <input class="input" data-pt-r="${i}" value="${Utils.esc(r.room)}" placeholder="Room" title="${Utils.esc(r.rawLabel)}" />
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          `;
+          prev.querySelectorAll("[data-pt-k]").forEach(el => el.onchange = () => { parsedRows[el.dataset.ptK].keep = el.checked; });
+          prev.querySelectorAll("[data-pt-d]").forEach(el => el.onchange = () => { parsedRows[el.dataset.ptD].day = el.value; });
+          prev.querySelectorAll("[data-pt-t]").forEach(el => el.onchange = () => { parsedRows[el.dataset.ptT].time = el.value; });
+          prev.querySelectorAll("[data-pt-s]").forEach(el => el.onchange = () => { parsedRows[el.dataset.ptS].subjectId = el.value; });
+          prev.querySelectorAll("[data-pt-r]").forEach(el => el.oninput = () => { parsedRows[el.dataset.ptR].room = el.value; });
+        };
+
+        const runParse = (txt) => {
+          document.getElementById("pdfTtRawText").value = txt;
+          parsedRows = this.parseTimetableText(txt);
+          renderPreview();
+        };
+
+        document.getElementById("pdfTtFile").onchange = async (e) => {
+          const file = e.target.files && e.target.files[0];
+          if (!file) return;
+          const st = document.getElementById("pdfTtStatus");
+          st.textContent = `Reading "${file.name}"...`;
+          try {
+            const buf = await file.arrayBuffer();
+            const txt = await this.extractTextFromPDF(buf);
+            if (!txt || txt.length < 10) {
+              st.textContent = "No selectable text found (this PDF may be a scanned image). Open 'View / Edit Extracted Text' above to paste lines manually.";
+              runParse("");
+            } else {
+              st.textContent = `Extracted ${txt.length} characters from "${file.name}". Review slots below:`;
+              runParse(txt);
+            }
+          } catch {
+            st.textContent = "Could not read PDF file.";
+          }
+          e.target.value = "";
+        };
+
+        document.getElementById("pdfTtReparseBtn").onclick = () => runParse(document.getElementById("pdfTtRawText").value);
+        document.getElementById("pdfTtDemoBtn").onclick = () => {
+          document.getElementById("pdfTtStatus").textContent = "Loaded sample timetable text:";
+          runParse("Monday 09:00 Physics Lab 1, 10:00 Mathematics Room 202\nTuesday 09:00 Computer Science CS Lab, 11:00 English Room 105\nWednesday 09:30 Chemistry Lab 2, 10:30 Hindi Room 108");
+        };
+        document.getElementById("pdfTtCancel").onclick = () => UI.closeModal();
+        document.getElementById("pdfTtApply").onclick = () => {
+          const mode = document.getElementById("pdfTtMode").value;
+          if (mode === "replace") Store.state.timetable = { Mon: [], Tue: [], Wed: [], Thu: [], Fri: [], Sat: [] };
+          let added = 0;
+          parsedRows.filter(r => r.keep).forEach(r => {
+            let sid = r.subjectId;
+            if (sid.startsWith("NEW:") && r.newSubject) {
+              const found = Store.state.subjects.find(s => s.name.toLowerCase() === r.newSubject.name.toLowerCase());
+              if (found) sid = found.id;
+              else {
+                sid = Utils.uid("sub");
+                Store.state.subjects.push({ id: sid, name: r.newSubject.name, color: r.newSubject.color, icon: r.newSubject.icon });
+              }
+            }
+            Store.state.timetable[r.day] = Store.state.timetable[r.day] || [];
+            const dup = Store.state.timetable[r.day].some(x => x.time === r.time && x.subjectId === sid);
+            if (!dup) {
+              Store.state.timetable[r.day].push({ id: Utils.uid("tt"), time: r.time, subjectId: sid, room: r.room.trim() });
+              added++;
+            }
+          });
+          Store.save(); UI.closeModal(); UI.render();
+          Utils.toast(`Added ${added} class(es) to your timetable & Tomorrow's Bag!`, "success");
+        };
       }
     };
 
